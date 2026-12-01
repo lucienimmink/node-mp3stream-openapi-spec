@@ -16,7 +16,7 @@ info:
 
     SECURITY REQUIREMENT:
 
-    A JWT MUST NEVER be included in:
+    An access JWT or refresh token MUST NEVER be included in:
 
     - a query parameter
     - a path parameter
@@ -26,8 +26,13 @@ info:
     - a renderer URL
 
     URLs may be written to access logs, reverse-proxy logs, browser history,
-    monitoring systems and diagnostics. Keeping JWTs out of URLs avoids
+    monitoring systems and diagnostics. Keeping tokens out of URLs avoids
     accidental credential disclosure through those systems.
+
+    `/authenticate` returns an access JWT in `jwt` and a refresh token in
+    `refreshToken`. Clients use the access JWT as a Bearer token and submit
+    the refresh token in the JSON body of `/refresh-token` to obtain a new
+    token pair. The returned refresh token replaces the previous one.
 
     Media delivery
     ==============
@@ -110,10 +115,10 @@ paths:
 
       operationId: authenticate
 
-      summary: Authenticate and obtain a JWT
+      summary: Authenticate and obtain access and refresh tokens
 
       description: |
-        Exchanges encrypted credentials for a JWT.
+        Exchanges encrypted credentials for an access JWT and a refresh token.
 
         The plaintext JSON credentials contain:
 
@@ -128,7 +133,8 @@ paths:
         The encrypted data is Base64 encoded and supplied as
         `encryptedPayload`.
 
-        A successful request returns a JWT.
+        A successful request returns an access JWT in `jwt` and a refresh
+        token in `refreshToken`.
 
         The JWT is subsequently supplied exclusively using:
 
@@ -163,16 +169,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-
-                required:
-                  - jwt
-
-                properties:
-                  jwt:
-                    type: string
-                    description: Signed authentication JWT.
+                $ref: "#/components/schemas/AuthenticationTokens"
 
         "400":
           $ref: "#/components/responses/BadRequest"
@@ -182,6 +179,64 @@ paths:
 
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
+
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /refresh-token:
+    post:
+      tags:
+        - Authentication
+
+      operationId: refreshAccessToken
+
+      summary: Refresh the access JWT
+
+      description: |
+        Exchanges a refresh token for a new access JWT and refresh token.
+
+        On success, the returned refresh token replaces the submitted token.
+        The refresh token MUST be sent only in the JSON request body, never
+        in a URL or query parameter.
+
+        Use the returned `jwt` as the Bearer token for authenticated
+        operations.
+
+      security: []
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+
+              required:
+                - refreshToken
+
+              properties:
+                refreshToken:
+                  type: string
+                  minLength: 1
+                  description: Refresh token previously issued by the server.
+
+      responses:
+
+        "200":
+          description: Tokens refreshed successfully.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthenticationTokens"
+
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
         "500":
           $ref: "#/components/responses/InternalServerError"
@@ -1376,6 +1431,23 @@ components:
       example: "dlna:uuid:abc123"
 
   schemas:
+
+    AuthenticationTokens:
+      type: object
+      additionalProperties: false
+
+      required:
+        - jwt
+        - refreshToken
+
+      properties:
+        jwt:
+          type: string
+          description: Signed access authentication JWT.
+
+        refreshToken:
+          type: string
+          description: Opaque token used to obtain a new access JWT.
 
     RsaPublicKey:
       type: object
