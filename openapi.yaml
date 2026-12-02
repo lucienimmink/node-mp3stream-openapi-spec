@@ -837,10 +837,10 @@ paths:
 
       operationId: proxyImage
 
-      summary: Proxy a public image or JSON resource
+      summary: Proxy a public image, JSON, or XML resource
 
       description: |
-        Fetches an image or JSON resource from a public remote host.
+        Fetches an image, JSON, or XML resource from a public remote host.
 
         Authentication uses the Bearer Authorization header.
 
@@ -874,6 +874,22 @@ paths:
 
             application/json:
               schema: {}
+
+            application/atom+xml:
+              schema:
+                type: string
+
+            application/rss+xml:
+              schema:
+                type: string
+
+            application/xml:
+              schema:
+                type: string
+
+            text/xml:
+              schema:
+                type: string
 
             image/jpeg:
               schema:
