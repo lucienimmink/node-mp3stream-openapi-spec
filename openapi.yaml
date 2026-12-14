@@ -2,7 +2,10 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 6.0.0
+  version: 6.1.0
+  license:
+    name: MIT
+    identifier: MIT
   description: |
     API for JSMusicDB music library access, media streaming, artwork,
     Server-Sent Events and remote playback.
@@ -77,12 +80,70 @@ info:
     - continuous play
     - scrobbling
 
-servers:
-  - url: http://localhost:16882
-    description: Default local server
+    Plugins
+    =======
 
-  - url: https://localhost:16882
-    description: Local server with SSL enabled
+    A plugin is a zip with a `plugin.json` manifest (`PluginManifest`).
+    node-mp3stream stores and serves plugins. It never runs their code:
+    JSMusicDB does.
+
+    The list of plugins, `GET /api/plugins`, needs a Bearer token. Plugin
+    files, `GET /plugins/{pluginId}/{version}/{file}`, do not: they are code
+    and assets, never personal data, and browsers load them with `import()`,
+    which cannot send an `Authorization` header. This keeps the rule that
+    tokens never go in a URL.
+
+    Plugin file URLs contain the plugin's version, so a file at a given URL
+    never changes and may be cached for good.
+
+    Only accounts that may manage plugins can install, enable, disable or
+    remove them. This spec does not say how a server decides that; it only
+    answers `403` to other accounts and tells the client through
+    `canManage` in `PluginList`.
+
+    A client that talks to a server without plugin support gets a `404`
+    from `GET /api/plugins` and treats that as "no plugins". It does not
+    need to read `/version` first.
+
+    Security notes:
+
+    - Plugin files are public. Anyone who can reach the server can fetch
+      the files of an enabled plugin, so plugins must not contain secrets.
+    - A disabled plugin's files are not served. The `404` for a disabled
+      plugin is the same as for one that does not exist, so it does not
+      tell anyone which plugins a server has.
+    - Plugin files are served with `X-Content-Type-Options: nosniff` and a
+      `Content-Type` taken from a fixed list of extensions.
+    - A newly installed plugin starts disabled, so nobody runs code the
+      plugin manager has not looked at.
+
+    CORS
+    ====
+
+    Cross-origin requests may use the methods `GET`, `POST`, `PUT`, `DELETE`
+    and `OPTIONS`. Plugin files are additionally served with
+    `Access-Control-Allow-Origin: *`.
+
+servers:
+  - url: "{scheme}://{host}:{port}"
+    description: |
+      A node-mp3stream server. By default a local server on port 16882;
+      use `https` when SSL is enabled.
+
+    variables:
+
+      scheme:
+        default: http
+        enum:
+          - http
+          - https
+
+      host:
+        default: localhost
+        description: Host name or IP address of the server.
+
+      port:
+        default: "16882"
 
 tags:
   - name: Authentication
@@ -102,6 +163,9 @@ tags:
 
   - name: Playback
     description: Remote playback target discovery and control.
+
+  - name: Plugins
+    description: Installing, managing and serving JSMusicDB plugins.
 
   - name: System
     description: Server information.
@@ -641,7 +705,9 @@ paths:
         - `playback.ended`
         - `playback.error`
 
-        Playback events use a common envelope containing:
+        - `plugins.changed`
+
+        Events use a common envelope containing:
 
         - eventId
         - timestamp
@@ -654,6 +720,11 @@ paths:
 
         After reconnect, the client should retrieve the latest renderer
         list and active renderer state through the REST API where needed.
+        It should also read `GET /api/plugins` again.
+
+        `plugins.changed` carries no manifest (see
+        `PluginsChangedEventData`). Clients read `GET /api/plugins` again,
+        which also answers whether they may see disabled plugins.
 
       security:
         - BearerJwt: []
@@ -705,6 +776,13 @@ paths:
                     id: 8475
                     event: library.scan-progress
                     data: {"eventId":"8475","timestamp":"2026-11-23T09:55:46.000Z","data":{"progress":42,"status":"scanning"}}
+
+                pluginsChanged:
+                  summary: A plugin was installed
+                  value: |
+                    id: 8476
+                    event: plugins.changed
+                    data: {"eventId":"8476","timestamp":"2026-12-14T10:12:00.000Z","data":{"change":"installed","id":"lyrics","version":"1.0.0"}}
 
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -1376,6 +1454,388 @@ paths:
         "500":
           $ref: "#/components/responses/ApiInternalError"
 
+  /api/plugins:
+    get:
+      tags:
+        - Plugins
+
+      operationId: listPlugins
+
+      summary: List installed plugins
+
+      description: |
+        Lists every installed plugin, enabled or not, so that the people who
+        manage plugins can see the disabled ones.
+
+        `canManage` says whether this account may change plugins, so the
+        client knows whether to show the upload and enable controls.
+
+        `baseUrl` is relative to the server. JSMusicDB imports a plugin's
+        entry from:
+
+            new URL(manifest.entry, serverUrl + baseUrl)
+
+        A server without plugin support answers `404`; clients treat that
+        as "no plugins".
+
+      security:
+        - BearerJwt: []
+
+      responses:
+
+        "200":
+          description: Installed plugins.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PluginList"
+
+              example:
+                canManage: true
+                plugins:
+                  - manifest:
+                      id: lyrics
+                      name: Lyrics
+                      version: 1.0.0
+                      description: Shows synced lyrics for the playing track.
+                      jsmusicdb: "^4.6"
+                      entry: lyrics.js
+                      icon: icon.svg
+                      permissions:
+                        - playback:read
+                        - network:host
+                      contributes:
+                        pages:
+                          - path: /lyrics
+                            title: Lyrics
+                            icon: icon.svg
+                        nowPlayingActions:
+                          - id: show-lyrics
+                            title: Show lyrics
+                    enabled: true
+                    installedAt: "2026-12-14T10:12:00.000Z"
+                    baseUrl: /plugins/lyrics/1.0.0/
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+    post:
+      tags:
+        - Plugins
+
+      operationId: installPlugin
+
+      summary: Install or update a plugin
+
+      description: |
+        Plugin managers only.
+
+        Installs a new plugin, or replaces an installed plugin with the same
+        `id` and a different version.
+
+        A new plugin starts **disabled**, so nobody runs code the manager
+        has not looked at. An update keeps the enabled state.
+
+        When the zip or its manifest is rejected, the `400` answer lists
+        every problem found in `error.details.problems`, so the manager can
+        fix them all at once.
+
+      security:
+        - BearerJwt: []
+
+      requestBody:
+        required: true
+
+        content:
+
+          multipart/form-data:
+
+            schema:
+              type: object
+              additionalProperties: false
+
+              required:
+                - file
+
+              properties:
+
+                file:
+                  type: string
+                  format: binary
+                  description: The plugin zip, with `plugin.json` at its root.
+
+            encoding:
+              file:
+                contentType: application/zip
+
+      responses:
+
+        "200":
+          description: An installed plugin was updated to a new version.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plugin"
+
+        "201":
+          description: A new plugin was installed. It is disabled.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plugin"
+
+              example:
+                manifest:
+                  id: lyrics
+                  name: Lyrics
+                  version: 1.0.0
+                  description: Shows synced lyrics for the playing track.
+                  jsmusicdb: "^4.6"
+                  entry: lyrics.js
+                enabled: false
+                installedAt: "2026-12-14T10:12:00.000Z"
+                baseUrl: /plugins/lyrics/1.0.0/
+
+        "400":
+          $ref: "#/components/responses/PluginInvalid"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "403":
+          $ref: "#/components/responses/PluginForbidden"
+
+        "409":
+          $ref: "#/components/responses/PluginConflict"
+
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/plugins/{pluginId}:
+    delete:
+      tags:
+        - Plugins
+
+      operationId: removePlugin
+
+      summary: Remove a plugin
+
+      description: |
+        Plugin managers only. Removes the plugin and its files.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/PluginId"
+
+      responses:
+
+        "204":
+          description: Plugin removed.
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "403":
+          $ref: "#/components/responses/PluginForbidden"
+
+        "404":
+          $ref: "#/components/responses/PluginNotFound"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/plugins/{pluginId}/enabled:
+    put:
+      tags:
+        - Plugins
+
+      operationId: setPluginEnabled
+
+      summary: Enable or disable a plugin
+
+      description: |
+        Plugin managers only. Turns a plugin on or off for everyone on the
+        server.
+
+        A device can still turn an enabled plugin off for itself; that
+        never reaches the server.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/PluginId"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+
+              required:
+                - enabled
+
+              properties:
+                enabled:
+                  type: boolean
+
+            example:
+              enabled: true
+
+      responses:
+
+        "200":
+          description: The plugin, with its new enabled state.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plugin"
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "403":
+          $ref: "#/components/responses/PluginForbidden"
+
+        "404":
+          $ref: "#/components/responses/PluginNotFound"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /plugins/{pluginId}/{version}/{file}:
+    get:
+      tags:
+        - Plugins
+
+      operationId: getPluginFile
+
+      summary: Get a file of an enabled plugin
+
+      description: |
+        Serves one file of an installed, enabled plugin.
+
+        No authentication is required: plugin files are code and assets,
+        never personal data, and browsers load them with `import()`, which
+        cannot send an `Authorization` header.
+
+        `{file}` may contain `/` and span several path segments (for
+        example `pages/lyrics-page.js`); the server matches the rest of the
+        path. See the `PluginFile` parameter.
+
+        The `Content-Type` is taken from the file's extension:
+
+        | Extension | `Content-Type`              |
+        | --------- | --------------------------- |
+        | `.js`     | `text/javascript`           |
+        | `.css`    | `text/css`                  |
+        | `.json`   | `application/json`          |
+        | `.svg`    | `image/svg+xml`             |
+        | `.png`    | `image/png`                 |
+        | `.webp`   | `image/webp`                |
+        | `.woff2`  | `font/woff2`                |
+        | `.txt`    | `text/plain; charset=utf-8` |
+        | `.md`     | `text/markdown`             |
+
+        Because the URL contains the plugin's version, the file at a given
+        URL never changes and may be cached for good.
+
+      security: []
+
+      parameters:
+        - $ref: "#/components/parameters/PluginId"
+        - $ref: "#/components/parameters/PluginVersion"
+        - $ref: "#/components/parameters/PluginFile"
+
+      responses:
+
+        "200":
+          description: The plugin file.
+
+          headers:
+
+            X-Content-Type-Options:
+              schema:
+                type: string
+                const: nosniff
+
+            Cache-Control:
+              schema:
+                type: string
+                const: "public, max-age=31536000, immutable"
+
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+                const: "*"
+
+          content:
+
+            text/javascript:
+              schema:
+                type: string
+
+            text/css:
+              schema:
+                type: string
+
+            application/json:
+              schema: {}
+
+            image/svg+xml:
+              schema:
+                type: string
+
+            image/png:
+              schema:
+                type: string
+                format: binary
+
+            image/webp:
+              schema:
+                type: string
+                format: binary
+
+            font/woff2:
+              schema:
+                type: string
+                format: binary
+
+            text/plain:
+              schema:
+                type: string
+
+            text/markdown:
+              schema:
+                type: string
+
+        "404":
+          description: |
+            The file, plugin or version is not there, or the plugin is
+            disabled. The answer is the same in each case, so it does not
+            tell anyone which plugins a server has.
+
   /version:
     get:
       tags:
@@ -1445,6 +1905,54 @@ components:
         maxLength: 512
 
       example: "dlna:uuid:abc123"
+
+    PluginId:
+      name: pluginId
+      in: path
+      required: true
+
+      description: The plugin's `id`, as in its manifest.
+
+      schema:
+        $ref: "#/components/schemas/PluginIdentifier"
+
+      example: lyrics
+
+    PluginVersion:
+      name: version
+      in: path
+      required: true
+
+      description: |
+        The plugin's version, as in its manifest: a semantic version
+        without build metadata.
+
+      schema:
+        $ref: "#/components/schemas/PluginSemanticVersion"
+
+      example: 1.0.0
+
+    PluginFile:
+      name: file
+      in: path
+      required: true
+
+      description: |
+        A relative path to a file inside the plugin.
+
+        It may contain `/`, for plugins with folders
+        (`pages/lyrics-page.js`), and then spans several path segments.
+        OpenAPI cannot express a path parameter that spans segments, so the
+        server matches the rest of the path. Generated clients
+        percent-encode the `/`; JSMusicDB does not build these URLs through
+        a generated client, only through `import()`.
+
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+
+      example: pages/lyrics-page.js
 
   schemas:
 
@@ -2108,6 +2616,603 @@ components:
             - scanning
             - error
 
+    PluginIdentifier:
+      type: string
+      minLength: 2
+      maxLength: 64
+      pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+
+      description: |
+        A plugin's id: lowercase letters and digits, in groups joined by
+        single hyphens.
+
+      example: lyrics
+
+    PluginSemanticVersion:
+      type: string
+      maxLength: 64
+      pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$'
+
+      description: |
+        A semantic version without build metadata, such as `1.2.0` or
+        `2.0.0-beta.1`.
+
+      example: 1.0.0
+
+    PluginIconPath:
+      type: string
+      maxLength: 512
+      pattern: '^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(svg|png|webp)$'
+
+      description: |
+        A relative path to an `.svg`, `.png` or `.webp` file in the plugin
+        zip.
+
+      example: icon.svg
+
+    PluginContributionTitle:
+      type: string
+      minLength: 1
+      maxLength: 64
+
+    PluginManifest:
+      type: object
+      additionalProperties: false
+
+      description: |
+        The contents of a plugin's `plugin.json`.
+
+        node-mp3stream validates uploads against this schema, JSMusicDB
+        takes its types from it, and the plugin template publishes it as a
+        JSON Schema for editors.
+
+        Unknown properties are rejected, so a typo in a manifest is caught
+        at upload.
+
+      required:
+        - id
+        - name
+        - version
+        - description
+        - jsmusicdb
+        - entry
+
+      properties:
+
+        id:
+          $ref: "#/components/schemas/PluginIdentifier"
+
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: Lyrics
+
+        version:
+          $ref: "#/components/schemas/PluginSemanticVersion"
+
+        description:
+          type: string
+          maxLength: 500
+          example: Shows synced lyrics for the playing track.
+
+        jsmusicdb:
+          type: string
+          minLength: 1
+          maxLength: 64
+
+          description: |
+            A semver range of the JSMusicDB plugin API that the plugin
+            works with.
+
+          example: "^4.6"
+
+        entry:
+          type: string
+          maxLength: 512
+          pattern: '^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.js$'
+
+          description: |
+            A relative path to the `.js` file in the zip that JSMusicDB
+            imports.
+
+          example: lyrics.js
+
+        author:
+          type: string
+          example: Jane Doe
+
+        homepage:
+          type: string
+          format: uri
+          pattern: '^https://'
+          description: An `https` URL.
+          example: "https://example.org/jsmusicdb-lyrics"
+
+        icon:
+          $ref: "#/components/schemas/PluginIconPath"
+
+        permissions:
+          type: array
+          uniqueItems: true
+
+          description: |
+            What the plugin needs, as `{area}:{scope}`.
+
+          items:
+            type: string
+            maxLength: 64
+            pattern: '^[a-z0-9]+(-[a-z0-9]+)*:[a-z0-9]+(-[a-z0-9]+)*$'
+
+          example:
+            - playback:read
+            - network:host
+
+        contributes:
+          $ref: "#/components/schemas/PluginContributions"
+
+      examples:
+        - id: lyrics
+          name: Lyrics
+          version: 1.0.0
+          description: Shows synced lyrics for the playing track.
+          jsmusicdb: "^4.6"
+          entry: lyrics.js
+          author: Jane Doe
+          homepage: "https://example.org/jsmusicdb-lyrics"
+          icon: icon.svg
+          permissions:
+            - playback:read
+            - network:host
+          contributes:
+            pages:
+              - path: /lyrics
+                title: Lyrics
+                icon: icon.svg
+            nowPlayingActions:
+              - id: show-lyrics
+                title: Show lyrics
+            settings:
+              - type: boolean
+                key: showTranslation
+                title: Show translation
+                default: false
+              - type: number
+                key: fontSize
+                title: Font size
+                subtitle: In pixels
+                min: 12
+                max: 48
+                step: 2
+                default: 18
+              - type: choice
+                key: source
+                title: Lyrics source
+                options:
+                  - server
+                  - online
+                default: online
+              - type: text
+                key: apiKey
+                title: API key
+                maxLength: 128
+                default: ""
+
+    PluginPageContribution:
+      type: object
+      additionalProperties: false
+
+      required:
+        - path
+        - title
+
+      properties:
+
+        path:
+          type: string
+          minLength: 2
+          maxLength: 256
+          pattern: '^/'
+          example: /lyrics
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        icon:
+          $ref: "#/components/schemas/PluginIconPath"
+
+    PluginItemContribution:
+      type: object
+      additionalProperties: false
+
+      required:
+        - id
+        - title
+
+      properties:
+
+        id:
+          $ref: "#/components/schemas/PluginIdentifier"
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        icon:
+          $ref: "#/components/schemas/PluginIconPath"
+
+    PluginContributions:
+      type: object
+      additionalProperties: false
+
+      description: |
+        One array per extension point. Unknown extension points are
+        rejected; adding one is a minor change to this spec.
+
+      properties:
+
+        pages:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginPageContribution"
+
+        homePanels:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        nowPlayingActions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        nowPlayingOverlays:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        artistActions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        albumActions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        trackActions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        settingsPages:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        playlistSources:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginItemContribution"
+
+        settings:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginSetting"
+
+    PluginSettingKey:
+      type: string
+      maxLength: 64
+      pattern: '^[a-zA-Z][a-zA-Z0-9]*$'
+      example: showTranslation
+
+    PluginSetting:
+      description: A setting the plugin offers, by `type`.
+
+      oneOf:
+        - $ref: "#/components/schemas/PluginBooleanSetting"
+        - $ref: "#/components/schemas/PluginNumberSetting"
+        - $ref: "#/components/schemas/PluginChoiceSetting"
+        - $ref: "#/components/schemas/PluginTextSetting"
+
+      discriminator:
+        propertyName: type
+
+        mapping:
+          boolean: "#/components/schemas/PluginBooleanSetting"
+          number: "#/components/schemas/PluginNumberSetting"
+          choice: "#/components/schemas/PluginChoiceSetting"
+          text: "#/components/schemas/PluginTextSetting"
+
+    PluginBooleanSetting:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - key
+        - title
+        - default
+
+      properties:
+
+        type:
+          type: string
+          const: boolean
+
+        key:
+          $ref: "#/components/schemas/PluginSettingKey"
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        subtitle:
+          type: string
+          maxLength: 200
+
+        default:
+          type: boolean
+
+    PluginNumberSetting:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - key
+        - title
+        - min
+        - max
+        - default
+
+      properties:
+
+        type:
+          type: string
+          const: number
+
+        key:
+          $ref: "#/components/schemas/PluginSettingKey"
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        subtitle:
+          type: string
+          maxLength: 200
+
+        min:
+          type: number
+
+        max:
+          type: number
+
+        step:
+          type: number
+          exclusiveMinimum: 0
+
+        default:
+          type: number
+          description: Between `min` and `max`.
+
+    PluginChoiceSetting:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - key
+        - title
+        - options
+        - default
+
+      properties:
+
+        type:
+          type: string
+          const: choice
+
+        key:
+          $ref: "#/components/schemas/PluginSettingKey"
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        subtitle:
+          type: string
+          maxLength: 200
+
+        options:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+
+        default:
+          type: string
+          description: One of `options`.
+
+    PluginTextSetting:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - key
+        - title
+        - default
+
+      properties:
+
+        type:
+          type: string
+          const: text
+
+        key:
+          $ref: "#/components/schemas/PluginSettingKey"
+
+        title:
+          $ref: "#/components/schemas/PluginContributionTitle"
+
+        subtitle:
+          type: string
+          maxLength: 200
+
+        maxLength:
+          type: integer
+          minimum: 1
+
+        default:
+          type: string
+
+    Plugin:
+      type: object
+      additionalProperties: false
+
+      required:
+        - manifest
+        - enabled
+        - installedAt
+        - baseUrl
+
+      properties:
+
+        manifest:
+          $ref: "#/components/schemas/PluginManifest"
+
+        enabled:
+          type: boolean
+          description: Whether the plugin is enabled for everyone on the server.
+
+        installedAt:
+          type: string
+          format: date-time
+          example: "2026-12-14T10:12:00.000Z"
+
+        baseUrl:
+          type: string
+
+          description: |
+            Where the plugin's files are served, relative to the server.
+            Ends in `/`. It contains the plugin's version and never a token.
+
+          example: /plugins/lyrics/1.0.0/
+
+    PluginList:
+      type: object
+      additionalProperties: false
+
+      required:
+        - canManage
+        - plugins
+
+      properties:
+
+        canManage:
+          type: boolean
+
+          description: |
+            Whether this account may install, enable, disable or remove
+            plugins.
+
+        plugins:
+          type: array
+          description: Every installed plugin, enabled or not.
+          items:
+            $ref: "#/components/schemas/Plugin"
+
+    PluginsChangedEventData:
+      description: |
+        Data of the `plugins.changed` event. It carries no manifest:
+        clients read `GET /api/plugins` again. `version` is present for
+        every change except `removed`.
+
+      oneOf:
+        - type: object
+          additionalProperties: false
+
+          required:
+            - change
+            - id
+            - version
+
+          properties:
+
+            change:
+              type: string
+              enum:
+                - installed
+                - updated
+                - enabled
+                - disabled
+
+            id:
+              $ref: "#/components/schemas/PluginIdentifier"
+
+            version:
+              $ref: "#/components/schemas/PluginSemanticVersion"
+
+        - type: object
+          additionalProperties: false
+
+          required:
+            - change
+            - id
+
+          properties:
+
+            change:
+              type: string
+              const: removed
+
+            id:
+              $ref: "#/components/schemas/PluginIdentifier"
+
+    PluginInvalidErrorResponse:
+      type: object
+      additionalProperties: false
+
+      required:
+        - error
+
+      properties:
+
+        error:
+          type: object
+          additionalProperties: false
+
+          required:
+            - code
+            - message
+            - details
+
+          properties:
+
+            code:
+              type: string
+              const: PLUGIN_INVALID
+
+            message:
+              type: string
+
+            details:
+              type: object
+              additionalProperties: false
+
+              required:
+                - problems
+
+              properties:
+
+                problems:
+                  type: array
+                  minItems: 1
+                  description: Every problem found in the zip or its manifest.
+                  items:
+                    type: string
+
   responses:
 
     BadRequest:
@@ -2116,9 +3221,6 @@ components:
     Unauthorized:
       description: |
         Authentication is required or the supplied Bearer token is invalid.
-
-    Forbidden:
-      description: Access to the requested resource is forbidden.
 
     NotFound:
       description: Requested resource was not found.
@@ -2267,6 +3369,68 @@ components:
               code: COMMAND_TIMEOUT
               message: Playback target did not respond.
               targetId: "dlna:uuid:abc123"
+
+    PluginInvalid:
+      description: |
+        The plugin zip or its manifest was rejected. Every problem found is
+        listed in `error.details.problems`.
+
+      content:
+        application/json:
+
+          schema:
+            $ref: "#/components/schemas/PluginInvalidErrorResponse"
+
+          example:
+            error:
+              code: PLUGIN_INVALID
+              message: The plugin was not installed
+              details:
+                problems:
+                  - "plugin.json: id must match ^[a-z0-9]+(-[a-z0-9]+)*$"
+                  - "lyrics.js: files of this type are not allowed"
+
+    PluginForbidden:
+      description: This account may not manage plugins.
+
+      content:
+        application/json:
+
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+          example:
+            error:
+              code: PLUGIN_FORBIDDEN
+              message: This account may not manage plugins.
+
+    PluginNotFound:
+      description: No plugin with this id is installed.
+
+      content:
+        application/json:
+
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+          example:
+            error:
+              code: PLUGIN_NOT_FOUND
+              message: Plugin was not found.
+
+    PluginConflict:
+      description: A plugin with this id and version is installed already.
+
+      content:
+        application/json:
+
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+          example:
+            error:
+              code: PLUGIN_ALREADY_INSTALLED
+              message: Lyrics 1.0.0 is installed already.
 
     ApiInternalError:
       description: Internal API error.

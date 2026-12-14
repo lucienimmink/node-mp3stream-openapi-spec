@@ -1,0 +1,21 @@
+# Warnings that are intended. See https://redocly.com/docs/cli/commands/lint
+openapi.yaml:
+  # Unauthenticated, parameterless endpoints: there is no client error to report.
+  operation-4xx-response:
+    - '#/paths/~1public-key/get/responses'
+    - '#/paths/~1version/get/responses'
+  # Server-Sent Event payloads and error codes. OpenAPI 3.1 cannot attach a
+  # schema to individual text/event-stream events, but clients generate
+  # types from these components.
+  no-unused-components:
+    - '#/components/schemas/PlaybackErrorCode'
+    - '#/components/schemas/EventEnvelope'
+    - '#/components/schemas/PlaybackStateEventData'
+    - '#/components/schemas/PlaybackPositionEventData'
+    - '#/components/schemas/PlaybackVolumeEventData'
+    - '#/components/schemas/PlaybackEndedEventData'
+    - '#/components/schemas/PlaybackTargetEventData'
+    - '#/components/schemas/PlaybackTargetRemovedEventData'
+    - '#/components/schemas/PlaybackErrorEventData'
+    - '#/components/schemas/LibraryScanEventData'
+    - '#/components/schemas/PluginsChangedEventData'
