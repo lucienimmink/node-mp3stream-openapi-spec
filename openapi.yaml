@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 6.1.0
+  version: 6.1.1
   license:
     name: MIT
     identifier: MIT
@@ -112,6 +112,8 @@ info:
     - A disabled plugin's files are not served. The `404` for a disabled
       plugin is the same as for one that does not exist, so it does not
       tell anyone which plugins a server has.
+    - For the same reason, `GET /api/plugins` lists disabled plugins only
+      to accounts that may manage plugins.
     - Plugin files are served with `X-Content-Type-Options: nosniff` and a
       `Content-Type` taken from a fixed list of extensions.
     - A newly installed plugin starts disabled, so nobody runs code the
@@ -1464,8 +1466,11 @@ paths:
       summary: List installed plugins
 
       description: |
-        Lists every installed plugin, enabled or not, so that the people who
-        manage plugins can see the disabled ones.
+        Lists the installed plugins. Accounts that may manage plugins
+        (`canManage` is `true`) get every installed plugin, enabled or not,
+        so they can see the disabled ones. Other accounts get only the
+        enabled plugins, so the list does not tell them which other plugins
+        a server has.
 
         `canManage` says whether this account may change plugins, so the
         client knows whether to show the upload and enable controls.
@@ -3119,7 +3124,9 @@ components:
 
         plugins:
           type: array
-          description: Every installed plugin, enabled or not.
+          description: |
+            For accounts that may manage plugins, every installed plugin,
+            enabled or not. For other accounts, only the enabled plugins.
           items:
             $ref: "#/components/schemas/Plugin"
 
