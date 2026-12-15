@@ -19,3 +19,4 @@ openapi.yaml:
     - '#/components/schemas/PlaybackErrorEventData'
     - '#/components/schemas/LibraryScanEventData'
     - '#/components/schemas/PluginsChangedEventData'
+    - '#/components/schemas/UploadProgressEventData'
