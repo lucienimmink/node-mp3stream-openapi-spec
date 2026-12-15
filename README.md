@@ -4,7 +4,7 @@ The OpenAPI 3.1 specification of the node-mp3stream API: the contract
 between node-mp3stream (the server) and JSMusicDB (the client).
 
 The whole specification is in [openapi.yaml](openapi.yaml). It is at
-version **6.1.1**.
+version **6.2.0**.
 
 ## What it covers
 
@@ -17,12 +17,13 @@ version **6.1.1**.
 | Events         | The Server-Sent Events stream                                     |
 | Playback       | Finding and controlling DLNA renderers                            |
 | Plugins        | Installing, managing and serving JSMusicDB plugins (new in 6.1.0) |
+| Uploads        | Uploading files to the collection, and naming them (new in 6.2.0) |
 | System         | The server's version                                              |
 
 The `info.description` in the specification explains the rules that apply
 across endpoints: how authentication works, why tokens never go in a URL,
-how media and remote playback are delivered, and how plugins are stored and
-served.
+how media and remote playback are delivered, how plugins are stored and
+served, and how uploads work.
 
 ## Checking the specification
 
