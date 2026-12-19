@@ -9,6 +9,6 @@
     "test": "npm run lint"
   },
   "devDependencies": {
-    "@redocly/cli": "2.92.0"
+    "@redocly/cli": "2.96.0"
   }
 }
