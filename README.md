@@ -28,14 +28,15 @@ served, and how uploads work.
 ## Checking the specification
 
 The specification is linted with [Redocly CLI](https://redocly.com/docs/cli/)
-using its recommended rules. You need Node.js.
+using its recommended rules. You need Node.js
+and [pnpm](https://pnpm.io/).
 
 ```sh
-npm install
-npm run lint
+pnpm install
+pnpm run lint
 ```
 
-`npm test` runs the same check. GitHub Actions runs it on every push and
+`pnpm test` runs the same check. GitHub Actions runs it on every push and
 pull request.
 
 Warnings that are intended are listed, with the reason, in
