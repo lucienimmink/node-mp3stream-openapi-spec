@@ -186,16 +186,16 @@ importers:
   .:
     devDependencies:
       '@redocly/cli':
-        specifier: 2.92.0
-        version: 2.92.0
+        specifier: 2.97.0
+        version: 2.97.0
 
 packages:
 
-  '@redocly/cli@2.92.0':
-    resolution: {integrity: sha512-WR/AF2meWzVFwnEovEH2u3ktQiI4a1Cv+TeRbE+fiW06AtuClmGSEYoymeo/XqROGQpqZWF5SDvtJeeOmo4xtQ==}
+  '@redocly/cli@2.97.0':
+    resolution: {integrity: sha512-MGfyoK3NsVWIuerJOkQu+noM7ktUufrJgin4o59siQDHNN0kv7OHDDjMA55o6j6k2V9bCkMT+n3EwqExIH5EyA==}
     engines: {node: '>=22.13.0', npm: '>=10'}
     hasBin: true
 
 snapshots:
 
-  '@redocly/cli@2.92.0': {}
+  '@redocly/cli@2.97.0': {}
