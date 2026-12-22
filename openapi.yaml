@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 7.0.0
+  version: 8.0.0
   license:
     name: MIT
     identifier: MIT
@@ -58,10 +58,23 @@ info:
     - does not reveal the library path
     - does not contain a JWT
 
+    A token for a renderer (`purpose: renderer`) lives until its device
+    loads other media, or 15 minutes after its last request, whichever
+    comes first: a device fetches byte ranges for as long as the track
+    plays. A token for a browser lives 15 minutes from its creation.
+
+    A renderer URL uses the server's address on the local network
+    (`RENDERER_BASE_URL`, or the server's first private IPv4 address and
+    port), never the `Host` of the request that asked for it: a client may
+    reach the server through a proxy or `localhost`, which a device can't.
+
     Remote playback
     ===============
 
-    Remote playback initially supports DLNA/UPnP AV MediaRenderers.
+    Remote playback supports Google Cast devices (Chromecast, Android TV
+    and Google TV, with Google's Default Media Receiver) and DLNA/UPnP AV
+    MediaRenderers. Both fetch the music over plain HTTP from the renderer
+    URL; the server's port must be reachable from them.
 
     node-mp3stream provides:
 
@@ -69,6 +82,11 @@ info:
     - renderer control
     - renderer state
     - media delivery
+    - the upcoming tracks: a client hands over up to 3 tracks after the
+      current one, and the server plays them in turn when the current one
+      ends, also while no client is connected
+    - a play log per target: what the device played, kept for 24 hours, so
+      a client that was away can scrobble those plays
 
     JSMusicDB remains responsible for:
 
@@ -77,8 +95,12 @@ info:
     - current playlist index
     - shuffle
     - previous/next selection
-    - continuous play
+    - continuous play beyond the upcoming tracks it handed over
     - scrobbling
+
+    A target is a device in the house, not an account's: `playback.*`
+    events go to every signed-in client, and every signed-in account may
+    load, control and take over any target.
 
     Plugins
     =======
@@ -435,7 +457,9 @@ paths:
         externally reachable URL.
 
         For `renderer`, the optional target ID identifies the playback target
-        that will consume the resource.
+        that will consume the resource. A renderer resource gets the
+        server's address on the local network and lives until its device
+        loads other media, or 15 minutes after its last request.
 
       security:
         - BearerJwt: []
@@ -1118,7 +1142,8 @@ paths:
         Local browser playback belongs to JSMusicDB and is not returned.
 
         DLNA targets use their UPnP UDN/UUID as the basis for stable
-        identity. IP addresses are not stable target identifiers.
+        identity, Cast targets the `id` in their mDNS TXT record. IP
+        addresses are not stable target identifiers.
 
       security:
         - BearerJwt: []
@@ -1164,7 +1189,11 @@ paths:
         Starts asynchronous renderer discovery.
 
         For DLNA this performs SSDP discovery and processes UPnP device
-        descriptions.
+        descriptions. For Cast it browses mDNS for `_googlecast._tcp`.
+
+        The server also discovers at start and every 5 minutes. A target
+        that misses three discoveries in a row becomes unavailable, then is
+        removed.
 
         The call returns immediately.
 
@@ -1211,7 +1240,20 @@ paths:
         loaded.
 
         If `positionMs` is supplied, node-mp3stream attempts to seek after
-        loading.
+        loading. With a `segment` in the source, `positionMs` counts from
+        the segment's start.
+
+        A source with a `segment` is a cue sheet track: node-mp3stream
+        seeks to its start, and at its end stops the device and sends
+        `playback.ended`, within about a second.
+
+        `next` holds up to 3 tracks to play after this one. When a track
+        ends, node-mp3stream sends `playback.ended` for it, loads the next
+        one itself and sends `playback.state` with that one's `trackId`.
+        `PUT /api/playback/targets/{targetId}/next` replaces them.
+
+        A track in a format the target does not play (its `formats`) is
+        refused with `415 UNSUPPORTED_MEDIA` before it is sent.
 
       security:
         - BearerJwt: []
@@ -1529,6 +1571,118 @@ paths:
 
         "504":
           $ref: "#/components/responses/PlaybackTimeout"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/next:
+    put:
+      tags:
+        - Playback
+
+      operationId: setPlaybackTargetNext
+
+      summary: Replace the upcoming tracks
+
+      description: |
+        Replaces the tracks the target plays after the current one, as
+        `next` of `PUT /api/playback/targets/{targetId}/media` sets them:
+        when the queue changes, such as after shuffling or when a track is
+        added or removed. An empty list lets the target stop after the
+        current track.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackNextRequest"
+
+      responses:
+
+        "204":
+          description: Upcoming tracks replaced.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "409":
+          $ref: "#/components/responses/PlaybackConflict"
+
+        "415":
+          $ref: "#/components/responses/PlaybackUnsupportedMedia"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/log:
+    get:
+      tags:
+        - Playback
+
+      operationId: getPlaybackTargetLog
+
+      summary: Get what a target played
+
+      description: |
+        The tracks the target played, oldest first: each with the time it
+        started and how long it played, so a client that was away can
+        scrobble the plays that count.
+
+        The log is kept in memory for 24 hours. It is empty after the
+        server restarts.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+
+        - name: since
+          in: query
+          required: false
+
+          description: |
+            Only plays that started after this time. Without it, the whole
+            log.
+
+          schema:
+            type: string
+            format: date-time
+
+          example: "2026-12-22T19:30:00.000Z"
+
+      responses:
+
+        "200":
+          description: The plays since that time.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaybackLog"
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
 
         "500":
           $ref: "#/components/responses/ApiInternalError"
@@ -2559,7 +2713,8 @@ components:
         Stable remote playback target identifier.
 
         DLNA target IDs are derived from the UPnP UDN/UUID rather than
-        an IP address.
+        an IP address: `dlna:<UDN>`. Cast target IDs are `cast:<id>`, with
+        the `id` from the device's mDNS TXT record.
 
       schema:
         type: string
@@ -2799,10 +2954,16 @@ components:
       type: string
       enum:
         - dlna
+        - cast
 
     PlaybackCapabilities:
       type: object
       additionalProperties: false
+
+      description: |
+        What the target can do. A Cast device whose volume is fixed, such as
+        a TV that leaves the volume to its own remote, has `volume` and
+        `mute` false.
 
       required:
         - play
@@ -2870,6 +3031,24 @@ components:
         capabilities:
           $ref: "#/components/schemas/PlaybackCapabilities"
 
+        formats:
+          type: array
+
+          description: |
+            The MIME types the target plays: for DLNA from
+            `ConnectionManager.GetProtocolInfo`, for Cast a fixed list.
+            Left out when the target does not say.
+
+          items:
+            type: string
+
+          example:
+            - audio/mpeg
+            - audio/mp4
+            - audio/flac
+            - audio/ogg
+            - audio/wav
+
     PlaybackTransportState:
       type: string
       enum:
@@ -2902,6 +3081,15 @@ components:
         mediaId:
           type: string
           example: c69f5811
+
+        trackId:
+          type: string
+
+          description: |
+            The `metadata.id` of the track that plays, so a client that was
+            away knows which track it is.
+
+          example: 9f3c2a7b1d4e6f80
 
         positionMs:
           type: integer
@@ -2950,6 +3138,117 @@ components:
             Path to the media file relative to MUSICPATH.
 
           example: "/The Gathering/Souvenirs/06 - Heroes for Ghosts.flac"
+
+        segment:
+          $ref: "#/components/schemas/PlaybackSegment"
+
+    PlaybackSegment:
+      type: object
+      additionalProperties: false
+
+      description: |
+        The part of the file that is the track: a track of a cue sheet.
+        Without `endMs`, until the end of the file.
+
+      required:
+        - startMs
+
+      properties:
+
+        startMs:
+          type: integer
+          minimum: 0
+          example: 1263000
+
+        endMs:
+          type: integer
+          minimum: 0
+          example: 1519000
+
+    PlaybackQueueItem:
+      type: object
+      additionalProperties: false
+
+      required:
+        - source
+        - metadata
+
+      properties:
+
+        source:
+          $ref: "#/components/schemas/LibraryPlaybackSource"
+
+        metadata:
+          $ref: "#/components/schemas/PlaybackMediaMetadata"
+
+    PlaybackNextRequest:
+      type: object
+      additionalProperties: false
+
+      required:
+        - next
+
+      properties:
+
+        next:
+          type: array
+          maxItems: 3
+
+          items:
+            $ref: "#/components/schemas/PlaybackQueueItem"
+
+    PlaybackLogEntry:
+      type: object
+      additionalProperties: false
+
+      required:
+        - trackId
+        - startedAt
+        - playedMs
+
+      properties:
+
+        trackId:
+          type: string
+
+          description: |
+            The `metadata.id` the track was loaded with.
+
+          example: 9f3c2a7b1d4e6f80
+
+        startedAt:
+          type: string
+          format: date-time
+          example: "2026-12-22T19:31:04.000Z"
+
+        playedMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            How long it played, not counting pauses.
+
+          example: 241000
+
+        durationMs:
+          type: integer
+          minimum: 0
+          example: 256000
+
+    PlaybackLog:
+      type: object
+      additionalProperties: false
+
+      required:
+        - entries
+
+      properties:
+
+        entries:
+          type: array
+
+          items:
+            $ref: "#/components/schemas/PlaybackLogEntry"
 
     PlaybackMediaMetadata:
       type: object
@@ -3022,6 +3321,16 @@ components:
           type: integer
           minimum: 0
           default: 0
+
+        next:
+          type: array
+          maxItems: 3
+
+          description: |
+            The tracks to play after this one, in order.
+
+          items:
+            $ref: "#/components/schemas/PlaybackQueueItem"
 
       examples:
         - source:
@@ -3113,6 +3422,7 @@ components:
         - MEDIA_NOT_REACHABLE
         - INVALID_POSITION
         - UPNP_ERROR
+        - CAST_ERROR
         - COMMAND_TIMEOUT
         - AUTHENTICATION_REQUIRED
         - INTERNAL_ERROR
@@ -3195,6 +3505,13 @@ components:
         mediaId:
           type: string
 
+        trackId:
+          type: string
+
+          description: |
+            The `metadata.id` of the track, also of one the server loaded
+            from the upcoming tracks.
+
         positionMs:
           type: integer
           minimum: 0
@@ -3255,6 +3572,12 @@ components:
 
         mediaId:
           type: string
+
+        trackId:
+          type: string
+
+          description: |
+            The `metadata.id` of the track that ended.
 
     PlaybackTargetEventData:
       type: object
