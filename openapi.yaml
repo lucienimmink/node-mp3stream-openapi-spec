@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 8.1.0
+  version: 8.2.0
   license:
     name: MIT
     identifier: MIT
@@ -101,6 +101,25 @@ info:
     A target is a device in the house, not an account's: `playback.*`
     events go to every signed-in client, and every signed-in account may
     load, control and take over any target.
+
+    Another JSMusicDB window is a target too (type `jsmusicdb`, since
+    8.2.0), so a phone can play music on the desktop app. Unlike a
+    device, such a target belongs to the account signed in there: only
+    that account sees it, controls it and gets its events. A window opens
+    its event stream with a client id (`GET /stream?clientId=…`) and, when
+    it allows being controlled, registers with
+    `PUT /api/playback/clients/{clientId}`. The server sends it commands
+    as `playback.command` events on that stream only, and the window
+    answers and reports its state with
+    `POST /api/playback/clients/{clientId}/reports`. The session, the
+    upcoming tracks, the play log and the events work as for a device. The
+    window plays the track from its own copy of the collection, with a
+    media URL it builds from its own server address and the `mediaPath` in
+    the command. A report with the error `TAKEN_OVER` ends the session:
+    the window plays on as its own.
+
+    A client may send `X-Client-Name` with its calls to a target, so a
+    controlled window can say who controls it.
 
     Plugins
     =======
@@ -792,6 +811,12 @@ paths:
         JSMusicDB should consume this endpoint using Fetch and parse the
         returned `text/event-stream`.
 
+        A JSMusicDB window passes its client id in `clientId`, so the
+        server can send it `playback.command` events when it is a target
+        (see `PUT /api/playback/clients/{clientId}`). The client id is not
+        a secret and carries no authority: the stream is tied to the
+        account of the Bearer token.
+
         Supported event names include:
 
         - `library.scan-progress`
@@ -805,6 +830,7 @@ paths:
         - `playback.volume`
         - `playback.ended`
         - `playback.error`
+        - `playback.command`, only to the window whose client id it names
 
         - `plugins.changed`
 
@@ -831,6 +857,17 @@ paths:
 
       security:
         - BearerJwt: []
+
+      parameters:
+        - name: clientId
+          in: query
+          required: false
+
+          description: |
+            The window's client id, since 8.2.0.
+
+          schema:
+            $ref: "#/components/schemas/ClientId"
 
       responses:
 
@@ -879,6 +916,13 @@ paths:
                     id: 8475
                     event: library.scan-progress
                     data: {"eventId":"8475","timestamp":"2026-11-23T09:55:46.000Z","data":{"progress":42,"status":"scanning"}}
+
+                playbackCommand:
+                  summary: A command to this window
+                  value: |
+                    id: 8477
+                    event: playback.command
+                    data: {"eventId":"8477","timestamp":"2026-12-22T21:10:00.000Z","targetId":"jsmusicdb:k1F3s9aQ","data":{"requestId":"r12","type":"load","from":"Android phone","mediaPath":"/api/media/2f9c1d","trackId":"9f3c2a7b1d4e6f80","positionMs":0,"autoplay":true}}
 
                 pluginsChanged:
                   summary: A plugin was installed
@@ -1145,6 +1189,9 @@ paths:
         identity, Cast targets the `id` in their mDNS TXT record. IP
         addresses are not stable target identifiers.
 
+        `jsmusicdb` targets are listed only to their own account. A
+        window finds itself by its client id and leaves itself out.
+
       security:
         - BearerJwt: []
 
@@ -1218,6 +1265,142 @@ paths:
         "500":
           $ref: "#/components/responses/ApiInternalError"
 
+  /api/playback/clients/{clientId}:
+    put:
+      tags:
+        - Playback
+
+      operationId: registerPlaybackClient
+
+      summary: Let this JSMusicDB window be played on
+
+      description: |
+        Makes the window a target, `jsmusicdb:<clientId>`, for its own
+        account, since 8.2.0. JSMusicDB calls it from the installed app
+        only, when _Play here from other devices_ is on, and again when the
+        name changes. The account's windows get `playback.target-added` or
+        `playback.target-updated`.
+
+        The client id must have an open event stream of the same account
+        (`GET /stream?clientId=…`); otherwise `409`. The target goes 30
+        seconds after the window's last stream closed, so a reload or a
+        short network gap doesn't drop it.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/ClientIdPath"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackClientRegistration"
+
+      responses:
+
+        "204":
+          description: The window is a target.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "409":
+          $ref: "#/components/responses/PlaybackConflict"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+    delete:
+      tags:
+        - Playback
+
+      operationId: unregisterPlaybackClient
+
+      summary: Stop letting this JSMusicDB window be played on
+
+      description: |
+        Removes the target at once, for example when _Play here from other
+        devices_ is turned off. A session on it ends. Removing one that
+        isn't there is no error.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/ClientIdPath"
+
+      responses:
+
+        "204":
+          description: The window is no target.
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/clients/{clientId}/reports:
+    post:
+      tags:
+        - Playback
+
+      operationId: reportPlaybackClient
+
+      summary: Answer a command, or report the window's state
+
+      description: |
+        A controlled window answers each `playback.command` with its
+        `requestId`, within 5 seconds, and reports its state on each change
+        and every 5 seconds while it plays. The server takes the last
+        report, moved on by the time since, as the target's state.
+
+        `error.code` `AUTOPLAY_BLOCKED` fails a command because the browser
+        won't start sound before the user touched the window.
+        `TAKEN_OVER` ends the session: the server sends `playback.state`
+        with `transport` `stopped` and `reason` `TAKEN_OVER`.
+
+        Only for a registered client id of the same account; `404`
+        otherwise.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/ClientIdPath"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackClientReport"
+
+      responses:
+
+        "204":
+          description: Report taken.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
   /api/playback/targets/{targetId}/media:
     put:
       tags:
@@ -1260,6 +1443,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       requestBody:
         required: true
@@ -1317,6 +1501,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       responses:
 
@@ -1355,6 +1540,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       responses:
 
@@ -1393,6 +1579,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       responses:
 
@@ -1437,6 +1624,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       requestBody:
         required: true
@@ -1494,6 +1682,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       requestBody:
         required: true
@@ -1552,6 +1741,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       responses:
 
@@ -1596,6 +1786,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
       requestBody:
         required: true
@@ -1650,6 +1841,7 @@ paths:
 
       parameters:
         - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
 
         - name: since
           in: query
@@ -2704,6 +2896,32 @@ components:
 
   parameters:
 
+    ClientName:
+      name: X-Client-Name
+      in: header
+      required: false
+
+      description: |
+        The name of the window that sends the call, URL-encoded, since
+        8.2.0. A controlled JSMusicDB window shows it (_Controlled from
+        Android phone_); a call without it is from _another device_.
+
+      schema:
+        type: string
+        maxLength: 200
+        example: Android%20phone
+
+    ClientIdPath:
+      name: clientId
+      in: path
+      required: true
+
+      description: |
+        The window's client id, as on its event stream.
+
+      schema:
+        $ref: "#/components/schemas/ClientId"
+
     TargetId:
       name: targetId
       in: path
@@ -2714,7 +2932,9 @@ components:
 
         DLNA target IDs are derived from the UPnP UDN/UUID rather than
         an IP address: `dlna:<UDN>`. Cast target IDs are `cast:<id>`, with
-        the `id` from the device's mDNS TXT record.
+        the `id` from the device's mDNS TXT record. A JSMusicDB window is
+        `jsmusicdb:<clientId>`; another account gets `404` for it, as if
+        it weren't there.
 
       schema:
         type: string
@@ -2952,9 +3172,126 @@ components:
 
     PlaybackTargetType:
       type: string
+
+      description: |
+        `jsmusicdb` is another JSMusicDB window of the same account
+        (8.2.0).
+
       enum:
         - dlna
         - cast
+        - jsmusicdb
+
+    ClientId:
+      type: string
+      pattern: "^[A-Za-z0-9_-]{8,64}$"
+
+      description: |
+        A random id a JSMusicDB window keeps for itself. It names the
+        window, not the account, and is no secret.
+
+      example: k1F3s9aQ
+
+    ClientKind:
+      type: string
+
+      description: |
+        What kind of device the window runs on, for its icon.
+
+      enum:
+        - computer
+        - phone
+
+    PlaybackClientRegistration:
+      type: object
+      additionalProperties: false
+
+      required:
+        - name
+        - kind
+
+      properties:
+
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Desktop
+
+        kind:
+          $ref: "#/components/schemas/ClientKind"
+
+        formats:
+          type: array
+
+          description: |
+            The MIME types the window's browser plays.
+
+          items:
+            type: string
+
+          example:
+            - audio/mpeg
+            - audio/flac
+
+    PlaybackClientReport:
+      type: object
+      additionalProperties: false
+
+      description: |
+        A window's answer to a command (with its `requestId`) or a report of
+        its state: on each change, and every 5 seconds while it plays.
+
+      required:
+        - state
+
+      properties:
+
+        requestId:
+          type: string
+
+        error:
+          type: object
+          additionalProperties: false
+
+          description: |
+            The command failed, or, with `TAKEN_OVER`, the window plays on
+            as its own: the session ends.
+
+          required:
+            - code
+            - message
+
+          properties:
+
+            code:
+              $ref: "#/components/schemas/PlaybackErrorCode"
+
+            message:
+              type: string
+
+        state:
+          type: object
+          additionalProperties: false
+
+          required:
+            - transport
+
+          properties:
+
+            transport:
+              $ref: "#/components/schemas/PlaybackTransportState"
+
+            trackId:
+              type: string
+
+            positionMs:
+              type: integer
+              minimum: 0
+
+            durationMs:
+              type: integer
+              minimum: 0
 
     PlaybackCapabilities:
       type: object
@@ -3031,13 +3368,17 @@ components:
         capabilities:
           $ref: "#/components/schemas/PlaybackCapabilities"
 
+        kind:
+          $ref: "#/components/schemas/ClientKind"
+
         formats:
           type: array
 
           description: |
             The MIME types the target plays: for DLNA from
-            `ConnectionManager.GetProtocolInfo`, for Cast a fixed list.
-            Left out when the target does not say.
+            `ConnectionManager.GetProtocolInfo`, for Cast a fixed list, for
+            a JSMusicDB window what its browser said. Left out when the
+            target does not say.
 
           items:
             type: string
@@ -3441,6 +3782,8 @@ components:
         - CAST_ERROR
         - COMMAND_TIMEOUT
         - AUTHENTICATION_REQUIRED
+        - AUTOPLAY_BLOCKED
+        - TAKEN_OVER
         - INTERNAL_ERROR
 
     ApiError:
@@ -3536,6 +3879,16 @@ components:
           type: integer
           minimum: 0
 
+        reason:
+          type: string
+
+          description: |
+            Why the session ended, with `transport` `stopped`: `TAKEN_OVER`
+            when the JSMusicDB window took the music over (8.2.0).
+
+          enum:
+            - TAKEN_OVER
+
     PlaybackPositionEventData:
       type: object
       additionalProperties: false
@@ -3618,6 +3971,83 @@ components:
 
         targetId:
           type: string
+
+    PlaybackCommandEventData:
+      type: object
+      additionalProperties: false
+
+      description: |
+        A command to a JSMusicDB window, sent only on the event stream with
+        its client id. The window answers with a report carrying the
+        `requestId` within 5 seconds.
+
+      required:
+        - requestId
+        - type
+
+      properties:
+
+        requestId:
+          type: string
+
+        type:
+          type: string
+          enum:
+            - load
+            - play
+            - pause
+            - stop
+            - seek
+
+        from:
+          type: string
+
+          description: |
+            The `X-Client-Name` of the call that caused the command; left
+            out when it had none.
+
+        mediaPath:
+          type: string
+
+          description: |
+            For `load`: the media URL's path, which the window puts after
+            its own server address.
+
+          example: /api/media/2f9c1d
+
+        trackId:
+          type: string
+
+          description: |
+            For `load`: the `metadata.id`, which the window looks up in its
+            own copy of the collection.
+
+        segment:
+          $ref: "#/components/schemas/PlaybackSegment"
+
+        next:
+          type: array
+          maxItems: 3
+
+          description: |
+            For `load`: the `metadata.id` of the upcoming tracks, as far as
+            the server knows them.
+
+          items:
+            type: string
+
+        positionMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            For `load`, where to start; for `seek`, where to go.
+
+        autoplay:
+          type: boolean
+
+          description: |
+            For `load`: start playing once loaded.
 
     PlaybackErrorEventData:
       type: object
