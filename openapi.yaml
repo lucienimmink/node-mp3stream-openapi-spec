@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 6.4.0
+  version: 7.0.0
   license:
     name: MIT
     identifier: MIT
@@ -136,13 +136,20 @@ info:
     the music folder. It finds files it took in before by the SHA-256 of
     the original file, so the same file is not uploaded twice.
 
-    Library entries
-    ===============
+    Library collection
+    ==================
 
-    From this version, an entry of `node-music.json` may have `start` and
-    `end`, in seconds: the track is that part of the file at `path`, as a
-    cue sheet describes it. Clients that do not know them play the whole
-    file.
+    The collection is `/data/node-music.v2.json`, in format 2 as the
+    [scanner.py README](https://github.com/lucienimmink/scanner.py#output-format)
+    describes it. A cue track has `start` and `end`, in seconds, and shares
+    its `file` with other tracks. `/data/node-music.json` (format 1) is no
+    longer served.
+
+    `/data/node-music.v2.json` and `/data/progress.txt` are sent with
+    `Cache-Control: public, max-age=0`, so clients see a new scan at once.
+
+    A scan ends with a lookup of missing MusicBrainz IDs, which rewrites the
+    collection. `POST /lookup` starts a lookup on its own.
 
     CORS
     ====
@@ -656,7 +663,10 @@ paths:
         Starts a music-library scan asynchronously.
 
         Progress is reported through `/progress` and through the
-        `library.scan-progress` SSE event.
+        `library.scan-progress` SSE event. A scan ends with a MusicBrainz
+        lookup, so it reports `scanning`, then `looking-up`, then `ready`.
+        The library can be used as soon as the status is `looking-up`: the
+        collection is written by then.
 
       security:
         - BearerJwt: []
@@ -665,6 +675,42 @@ paths:
 
         "202":
           description: Library scan started.
+
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /lookup:
+    post:
+      tags:
+        - Library
+
+      operationId: startMusicBrainzLookup
+
+      summary: Look up missing MusicBrainz IDs
+
+      description: |
+        Runs scanner.py with `--lookup-only`: it looks up MusicBrainz IDs
+        for artists and albums that have none, and rewrites the collection.
+        It does not scan.
+
+        It shares the scan queue: one scanner process runs at a time. A
+        lookup asked for during a scan waits for it. A lookup asked for
+        while the scan's own lookup pass runs, or with a lookup already
+        waiting, isn't started again (still `202`).
+
+        Progress is reported through `/progress` and through the
+        `library.scan-progress` SSE event, with status `looking-up`.
+
+      security:
+        - BearerJwt: []
+
+      responses:
+
+        "202":
+          description: Lookup started or queued.
 
         "401":
           $ref: "#/components/responses/Unauthorized"
@@ -2171,8 +2217,11 @@ paths:
       description: |
         Writes the tags into the staged copies, names them with the naming
         scheme, moves them into the music folder and starts a scan of only
-        the folders it changed (see `library.scan-progress`). The
-        user's own files are never changed: only the server's copies.
+        the folders it changed (see `library.scan-progress`). The scan
+        ends with a MusicBrainz lookup: it reports `scanning`, then
+        `looking-up`, and the new files are in the collection as soon as
+        the status is `looking-up`. The user's own files are never
+        changed: only the server's copies.
 
         With `dryRun: true` it changes nothing, and answers with the final
         paths and the tags that would be written. Clients show that before
@@ -2645,23 +2694,41 @@ components:
     ScanProgress:
       type: object
 
+      description: |
+        The state of the scanner. A rescan reports `scanning`, then
+        `looking-up`, then `ready`; a lookup on its own only `looking-up`.
+
       required:
         - status
 
       properties:
 
         progress:
+          description: |
+            The percentage of the current phase, as the scanner wrote it
+            (a string such as `"42"` or `"42.50"`) or as a number.
           oneOf:
             - type: string
-            - type: integer
+            - type: number
               minimum: 0
               maximum: 100
 
         status:
           type: string
+          description: |
+            - `ready`: no scanner runs; the collection is complete.
+            - `scanning`: the scanner reads the music folder, or a scan
+              waits for another scan of the same collection to end (then
+              without `progress`).
+            - `looking-up`: the scanner looks up missing MusicBrainz IDs.
+              The collection is written and can be used. A lookup on its
+              own that waits for another scan also reports `looking-up`,
+              without `progress`.
+            - `error`: the last scan or lookup failed.
           enum:
             - ready
             - scanning
+            - looking-up
             - error
 
       additionalProperties: false
@@ -3226,28 +3293,7 @@ components:
           $ref: "#/components/schemas/ApiError"
 
     LibraryScanEventData:
-      type: object
-      additionalProperties: false
-
-      required:
-        - status
-
-      properties:
-
-        progress:
-          oneOf:
-            - type: integer
-              minimum: 0
-              maximum: 100
-
-            - type: string
-
-        status:
-          type: string
-          enum:
-            - ready
-            - scanning
-            - error
+      $ref: "#/components/schemas/ScanProgress"
 
     PluginIdentifier:
       type: string

@@ -1,6 +1,6 @@
 # Plan: API spec 7.0.0 for format 2 and MusicBrainz lookups
 
-Status: not started. Part of the move to format 2 described in scanner.py's
+Status: done. Part of the move to format 2 described in scanner.py's
 `fileformat-plan.md`. node-mp3stream 7.0.0 implements this spec.
 
 ## Why
