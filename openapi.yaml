@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 8.2.0
+  version: 8.3.0
   license:
     name: MIT
     identifier: MIT
@@ -119,7 +119,14 @@ info:
     the window plays on as its own.
 
     A client may send `X-Client-Name` with its calls to a target, so a
-    controlled window can say who controls it.
+    controlled window can say who controls it, and `X-Client-Id` (since
+    8.3.0), so the window can tell which target that is and not play back
+    on it. A JSMusicDB controller may hand over its whole playlist with
+    `playlist` (8.3.0); the window keeps it, and moves on to the next track
+    by itself, without a gap: its report with that track's `trackId` tells
+    the server, which follows without loading it again. A registered window
+    renews its registration at least every 30 seconds; the server removes
+    one it hasn't heard from in 90 seconds (8.3.0).
 
     Plugins
     =======
@@ -1286,6 +1293,11 @@ paths:
         seconds after the window's last stream closed, so a reload or a
         short network gap doesn't drop it.
 
+        Since 8.3.0 the window renews its registration at least every 30
+        seconds, as a heartbeat: the server removes a window it hasn't heard
+        from (a registration or a report) in 90 seconds, also one whose
+        stream looks open but went away without closing.
+
       security:
         - BearerJwt: []
 
@@ -1444,6 +1456,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       requestBody:
         required: true
@@ -1502,6 +1515,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       responses:
 
@@ -1541,6 +1555,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       responses:
 
@@ -1580,6 +1595,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       responses:
 
@@ -1625,6 +1641,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       requestBody:
         required: true
@@ -1683,6 +1700,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       requestBody:
         required: true
@@ -1742,6 +1760,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       responses:
 
@@ -1787,6 +1806,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
       requestBody:
         required: true
@@ -1842,6 +1862,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/TargetId"
         - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
 
         - name: since
           in: query
@@ -2911,6 +2932,19 @@ components:
         maxLength: 200
         example: Android%20phone
 
+    ClientIdHeader:
+      name: X-Client-Id
+      in: header
+      required: false
+
+      description: |
+        The client id of the JSMusicDB window that sends the call, since
+        8.3.0. A controlled window gets it as `fromTargetId`, so it doesn't
+        offer to play back on the window that plays on it.
+
+      schema:
+        $ref: "#/components/schemas/ClientId"
+
     ClientIdPath:
       name: clientId
       in: path
@@ -3538,6 +3572,41 @@ components:
           items:
             $ref: "#/components/schemas/PlaybackQueueItem"
 
+        playlist:
+          $ref: "#/components/schemas/PlaybackHandoverPlaylist"
+
+    PlaybackHandoverPlaylist:
+      type: object
+      additionalProperties: false
+
+      description: |
+        The controller's whole playlist, for a JSMusicDB window (8.3.0): the
+        tracks' `metadata.id` in the order they play, and where the current
+        one is. The server passes it on in `playback.command` and plays only
+        from `next` itself; other targets ignore it.
+
+      required:
+        - trackIds
+        - index
+
+      properties:
+
+        name:
+          type: string
+          maxLength: 200
+          example: The Gathering • Souvenirs
+
+        trackIds:
+          type: array
+          maxItems: 10000
+
+          items:
+            type: string
+
+        index:
+          type: integer
+          minimum: 0
+
     PlaybackLogEntry:
       type: object
       additionalProperties: false
@@ -3688,6 +3757,9 @@ components:
 
           items:
             $ref: "#/components/schemas/PlaybackQueueItem"
+
+        playlist:
+          $ref: "#/components/schemas/PlaybackHandoverPlaylist"
 
       examples:
         - source:
@@ -3992,12 +4064,18 @@ components:
 
         type:
           type: string
+
+          description: |
+            `next` (8.3.0): the tracks after the current one changed, with
+            `next` and, when the controller sent it, `playlist`.
+
           enum:
             - load
             - play
             - pause
             - stop
             - seek
+            - next
 
         from:
           type: string
@@ -4005,6 +4083,19 @@ components:
           description: |
             The `X-Client-Name` of the call that caused the command; left
             out when it had none.
+
+        fromTargetId:
+          type: string
+
+          description: |
+            The target of the window that sent the command, from its
+            `X-Client-Id` (8.3.0): the window doesn't offer to play back on
+            it.
+
+          example: "jsmusicdb:p9Xc2LmQ"
+
+        playlist:
+          $ref: "#/components/schemas/PlaybackHandoverPlaylist"
 
         mediaPath:
           type: string
@@ -4030,8 +4121,8 @@ components:
           maxItems: 3
 
           description: |
-            For `load`: the `metadata.id` of the upcoming tracks, as far as
-            the server knows them.
+            For `load` and `next`: the `metadata.id` of the upcoming tracks,
+            as far as the server knows them.
 
           items:
             type: string
