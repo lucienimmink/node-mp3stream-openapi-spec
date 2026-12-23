@@ -1,6 +1,6 @@
 {
   "name": "node-mp3stream-openapi-spec",
-  "version": "8.4.0",
+  "version": "8.5.0",
   "private": true,
   "description": "OpenAPI specification of the node-mp3stream API",
   "license": "MIT",
