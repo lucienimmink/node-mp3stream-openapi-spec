@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 8.4.0
+  version: 8.5.0
   license:
     name: MIT
     identifier: MIT
@@ -752,7 +752,8 @@ paths:
         waiting, isn't started again (still `202`).
 
         Progress is reported through `/progress` and through the
-        `library.scan-progress` SSE event, with status `looking-up`.
+        `library.scan-progress` SSE event, with status `looking-up` and,
+        since 8.5.0, what the lookup does in `lookup`.
 
       security:
         - BearerJwt: []
@@ -3115,12 +3116,17 @@ components:
         progress:
           description: |
             The percentage of the current phase, as the scanner wrote it
-            (a string such as `"42"` or `"42.50"`) or as a number.
+            (a string such as `"42"` or `"42.50"`) or as a number. While
+            looking up, the percentage of the lookup's current step (see
+            `lookup.step`): it starts from 0 again at each step.
           oneOf:
             - type: string
             - type: number
               minimum: 0
               maximum: 100
+
+        lookup:
+          $ref: "#/components/schemas/LookupProgress"
 
         status:
           type: string
@@ -3139,6 +3145,81 @@ components:
             - scanning
             - looking-up
             - error
+
+      additionalProperties: false
+
+    LookupProgress:
+      type: object
+
+      description: |
+        What the MusicBrainz ID lookup does, with status `looking-up`
+        while the scanner reports it. Left out before the lookup starts
+        and once it ends. New in 8.5.0.
+
+      required:
+        - step
+        - done
+        - total
+        - found
+
+      properties:
+
+        step:
+          type: string
+          description: |
+            - `indexing`: the scanner indexes the MetaBrainz canonical
+              data, once for each dump; `progress` is how much of it is
+              read.
+            - `reading`: the scanner reads the canonical data whole, as
+              it cannot index it; `progress` is how much of it is read.
+            - `searching`: the scanner looks up each artist and album;
+              `progress` is how many are done.
+          enum:
+            - indexing
+            - reading
+            - searching
+
+        source:
+          type: string
+          maxLength: 64
+          description: |
+            What IDs are looked up with now, such as `canonical data`,
+            `ListenBrainz`, `MusicBrainz` or `Last.fm`.
+          example: ListenBrainz
+
+        done:
+          type: integer
+          minimum: 0
+          description: Artists and albums looked up so far.
+
+        total:
+          type: integer
+          minimum: 0
+          description: Artists and albums without an ID, to look up.
+
+        found:
+          type: integer
+          minimum: 0
+          description: IDs found so far.
+
+        current:
+          type: string
+          maxLength: 512
+          description: |
+            The artist, or the album as `artist – album`, looked up now.
+          example: Opeth – Damnation
+
+        unavailable:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 64
+          description: |
+            Web services that are left out until the next lookup: busy,
+            unreachable, or refusing their token or key.
+          example:
+            - MusicBrainz
 
       additionalProperties: false
 
