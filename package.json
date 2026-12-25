@@ -10,6 +10,6 @@
     "test": "pnpm run lint"
   },
   "devDependencies": {
-    "@redocly/cli": "2.98.0"
+    "@redocly/cli": "2.99.0"
   }
 }
