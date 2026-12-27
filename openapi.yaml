@@ -128,6 +128,18 @@ info:
     renews its registration at least every 30 seconds; the server removes
     one it hasn't heard from in 90 seconds (8.3.0).
 
+    A JSMusicDB window can also follow what another one plays of its own
+    (8.7.0), without taking it over. A registered window says what it plays
+    with `PUT /api/playback/clients/{clientId}/now-playing`, and the
+    account's windows get it as `playback.now-playing`. They send commands
+    with `POST /api/playback/targets/{targetId}/remote`, which the window
+    gets as `playback.remote` and carries out as if its own buttons were
+    pressed. The music stays the window's own: there is no session, no
+    upcoming tracks on the server and no play log, and the window that
+    plays scrobbles. Any number of windows can follow the same one. The
+    server keeps only the latest of what a window plays, in memory, until
+    the window is no longer a target.
+
     Plugins
     =======
 
@@ -919,6 +931,9 @@ paths:
         - `playback.ended`
         - `playback.error`
         - `playback.command`, only to the window whose client id it names
+        - `playback.now-playing`, only to the account of the window that
+          plays (8.7.0)
+        - `playback.remote`, only to the window that is followed (8.7.0)
 
         - `plugins.changed`
 
@@ -1011,6 +1026,20 @@ paths:
                     id: 8477
                     event: playback.command
                     data: {"eventId":"8477","timestamp":"2026-12-22T21:10:00.000Z","targetId":"jsmusicdb:k1F3s9aQ","data":{"requestId":"r12","type":"load","from":"Android phone","mediaPath":"/api/media/2f9c1d","trackId":"9f3c2a7b1d4e6f80","positionMs":0,"autoplay":true}}
+
+                playbackNowPlaying:
+                  summary: Another window of the account plays something of its own
+                  value: |
+                    id: 8478
+                    event: playback.now-playing
+                    data: {"eventId":"8478","timestamp":"2026-12-27T20:15:00.000Z","targetId":"jsmusicdb:k1F3s9aQ","data":{"transport":"playing","trackId":"9f3c2a7b1d4e6f80","positionMs":0,"durationMs":256000,"shuffled":false,"revision":"b7Qm2x","index":3}}
+
+                playbackRemote:
+                  summary: A window that follows this one asks for the next track
+                  value: |
+                    id: 8479
+                    event: playback.remote
+                    data: {"eventId":"8479","timestamp":"2026-12-27T20:16:00.000Z","targetId":"jsmusicdb:k1F3s9aQ","data":{"requestId":"r13","from":"Android phone","command":{"type":"next"}}}
 
                 pluginsChanged:
                   summary: A plugin was installed
@@ -1280,6 +1309,10 @@ paths:
         `jsmusicdb` targets are listed only to their own account. A
         window finds itself by its client id and leaves itself out.
 
+        Since 8.7.0 a `jsmusicdb` target has `nowPlaying` while it plays
+        something, so a window that opens, or whose event stream was away,
+        knows at once what it can follow.
+
       security:
         - BearerJwt: []
 
@@ -1455,6 +1488,9 @@ paths:
         and every 5 seconds while it plays. The server takes the last
         report, moved on by the time since, as the target's state.
 
+        It answers a `playback.remote` (8.7.0) the same way. The `state` in
+        that answer is required but not used: it is not the target's state.
+
         `error.code` `AUTOPLAY_BLOCKED` fails a command because the browser
         won't start sound before the user touched the window.
         `TAKEN_OVER` ends the session: the server sends `playback.state`
@@ -1490,6 +1526,92 @@ paths:
 
         "404":
           $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/clients/{clientId}/now-playing:
+    put:
+      tags:
+        - Playback
+
+      operationId: publishPlaybackClientNowPlaying
+
+      summary: Say what this JSMusicDB window plays of its own
+
+      description: |
+        Lets the account's other windows follow this one, since 8.7.0. The
+        server keeps it in place of what the window said before, and sends
+        it to the account's event streams as `playback.now-playing`,
+        without the queue.
+
+        A window sends it once it registered, when the track, the
+        transport, the queue or shuffle changes, after a seek, and every 30
+        seconds while it plays. Between those, whoever follows it moves the
+        position on by the time since.
+
+        It sends `queue` only when that changed, with a new `revision`.
+        When the server doesn't have the queue of the `revision`, it
+        answers `409` and keeps what it had: the window sends it again with
+        `queue`.
+
+        A window that plays nothing sends `transport` `idle` alone. So does
+        a window that follows another one, so two can't follow each other.
+
+        Only for a registered client id of the same account; `404`
+        otherwise, after which the window registers again first. A server
+        before 8.7.0 answers `404` as well, also right after a
+        registration: the window then leaves it at that.
+
+        This is apart from
+        `POST /api/playback/clients/{clientId}/reports`, which is about
+        music another device plays here. It counts as a sign of life as a
+        report does.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/ClientIdPath"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackNowPlaying"
+
+      responses:
+
+        "204":
+          description: Kept, and sent to the account's windows.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "409":
+          description: |
+            The server doesn't have the queue of this `revision`: send it
+            again with `queue`.
+
+          content:
+            application/json:
+
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+              example:
+                error:
+                  code: QUEUE_CHANGED
+                  message: Send the queue of this revision.
+                  targetId: "jsmusicdb:k1F3s9aQ"
 
         "500":
           $ref: "#/components/responses/ApiInternalError"
@@ -1916,6 +2038,119 @@ paths:
 
         "415":
           $ref: "#/components/responses/PlaybackUnsupportedMedia"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/now-playing:
+    get:
+      tags:
+        - Playback
+
+      operationId: getPlaybackTargetNowPlaying
+
+      summary: Get what a JSMusicDB window plays of its own
+
+      description: |
+        What the window last said it plays, with its whole queue, since
+        8.7.0. While it plays, `positionMs` is moved on by the time since.
+
+        A window that follows it reads this when it starts to, when an
+        event has a `revision` it doesn't have the queue of, and after its
+        event stream was away.
+
+        `404` for a target that isn't a JSMusicDB window of this account,
+        and for a window that plays nothing or never said what it plays.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+
+      responses:
+
+        "200":
+          description: What the window plays, always with `queue`.
+
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaybackNowPlaying"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/remote:
+    post:
+      tags:
+        - Playback
+
+      operationId: sendPlaybackRemoteCommand
+
+      summary: Press a button of a JSMusicDB window from another one
+
+      description: |
+        Sends one command to a window, since 8.7.0, as `playback.remote` on
+        its event stream. The window carries it out as if it was asked
+        there: what it plays stays its own, and it goes on when the sender
+        goes away. It doesn't start a session, and ends none.
+
+        The answer comes once the window answered, with
+        `POST /api/playback/clients/{clientId}/reports`. What it plays then
+        follows as `playback.now-playing`.
+
+        `409` when the window never said what it plays (it can't be
+        followed), when it isn't connected, with `QUEUE_CHANGED` for a
+        `jump` in a queue it no longer has, and with `AUTOPLAY_BLOCKED`
+        when its browser won't start sound before the user touched the
+        window. `422` for a target that isn't a JSMusicDB window. `504`
+        when it didn't answer within 5 seconds.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackRemoteCommand"
+
+      responses:
+
+        "204":
+          description: The window carried the command out.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "409":
+          $ref: "#/components/responses/PlaybackConflict"
+
+        "422":
+          $ref: "#/components/responses/PlaybackUnsupportedOperation"
+
+        "504":
+          $ref: "#/components/responses/PlaybackTimeout"
 
         "500":
           $ref: "#/components/responses/ApiInternalError"
@@ -3665,6 +3900,14 @@ components:
             - audio/ogg
             - audio/wav
 
+        nowPlaying:
+          description: |
+            What a JSMusicDB window plays of its own, without the queue, in
+            `GET /api/playback/targets` only (8.7.0). Left out when it
+            plays nothing.
+
+          $ref: "#/components/schemas/PlaybackNowPlaying"
+
     PlaybackTransportState:
       type: string
       enum:
@@ -3847,6 +4090,239 @@ components:
         index:
           type: integer
           minimum: 0
+
+    PlaybackQueue:
+      type: object
+      additionalProperties: false
+
+      description: |
+        The tracks a JSMusicDB window plays, in the order they play (8.7.0).
+
+      required:
+        - trackIds
+
+      properties:
+
+        name:
+          type: string
+          maxLength: 200
+          example: The Gathering • Souvenirs
+
+        trackIds:
+          type: array
+          maxItems: 10000
+
+          description: |
+            The tracks' ids in the collection. Dropped files are left out;
+            a longer queue is cut around the track that plays.
+
+          items:
+            type: string
+
+    PlaybackNowPlaying:
+      type: object
+      additionalProperties: false
+
+      description: |
+        What a JSMusicDB window plays of its own (8.7.0). With `transport`
+        `idle` it plays nothing, and the rest is left out.
+
+      required:
+        - transport
+
+      properties:
+
+        transport:
+          $ref: "#/components/schemas/PlaybackTransportState"
+
+        trackId:
+          type: string
+
+          description: |
+            The track's id in the collection. Left out for a dropped file,
+            which has a `title` instead.
+
+          example: 9f3c2a7b1d4e6f80
+
+        title:
+          type: string
+          maxLength: 500
+
+          description: |
+            For a dropped file, which others can't look up.
+
+        artist:
+          type: string
+          maxLength: 500
+
+          description: |
+            For a dropped file, when it is known.
+
+        positionMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            In the track, also for a track of a cue sheet.
+
+        durationMs:
+          type: integer
+          minimum: 0
+
+        shuffled:
+          type: boolean
+
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 64
+
+          description: |
+            Names the queue: another one whenever its tracks or their order
+            change, and never one used before. Moving on to another track
+            keeps it.
+
+          example: b7Qm2x
+
+        index:
+          type: integer
+          minimum: 0
+
+          description: |
+            Where the track is in the queue's `trackIds`. Left out for a
+            dropped file.
+
+        queue:
+          description: |
+            The queue `revision` names. The window sends it when it
+            changed; `GET /api/playback/targets/{targetId}/now-playing`
+            always has it, the event and the list of targets never do.
+
+          $ref: "#/components/schemas/PlaybackQueue"
+
+      dependentRequired:
+        queue:
+          - revision
+        index:
+          - revision
+
+    PlaybackRemoteCommand:
+      description: |
+        A command to a JSMusicDB window from one that follows it (8.7.0).
+
+      oneOf:
+        - $ref: "#/components/schemas/PlaybackRemoteButton"
+        - $ref: "#/components/schemas/PlaybackRemoteSeek"
+        - $ref: "#/components/schemas/PlaybackRemoteShuffle"
+        - $ref: "#/components/schemas/PlaybackRemoteJump"
+        - $ref: "#/components/schemas/PlaybackRemoteStart"
+
+    PlaybackRemoteButton:
+      type: object
+      additionalProperties: false
+
+      description: |
+        `play` and `pause` rather than a toggle, so two followers, or a late
+        command, don't undo each other. `next` and `previous` change the
+        track, unlike the `next` of `playback.command`.
+
+      required:
+        - type
+
+      properties:
+
+        type:
+          type: string
+
+          enum:
+            - play
+            - pause
+            - next
+            - previous
+
+    PlaybackRemoteSeek:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - positionMs
+
+      properties:
+
+        type:
+          const: seek
+
+        positionMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            In the track.
+
+    PlaybackRemoteShuffle:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - shuffled
+
+      properties:
+
+        type:
+          const: shuffle
+
+        shuffled:
+          type: boolean
+
+    PlaybackRemoteJump:
+      type: object
+      additionalProperties: false
+
+      description: |
+        Plays another track of the queue. The window refuses it with
+        `QUEUE_CHANGED` when its queue has another `revision` by now, so it
+        never plays a track nobody chose.
+
+      required:
+        - type
+        - revision
+        - index
+
+      properties:
+
+        type:
+          const: jump
+
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 64
+
+        index:
+          type: integer
+          minimum: 0
+
+    PlaybackRemoteStart:
+      type: object
+      additionalProperties: false
+
+      description: |
+        Plays other music, from the track at `playlist.index`, as the
+        window's own playlist.
+
+      required:
+        - type
+        - playlist
+
+      properties:
+
+        type:
+          const: start
+
+        playlist:
+          $ref: "#/components/schemas/PlaybackHandoverPlaylist"
 
     PlaybackLogEntry:
       type: object
@@ -4113,6 +4589,7 @@ components:
         - AUTHENTICATION_REQUIRED
         - AUTOPLAY_BLOCKED
         - TAKEN_OVER
+        - QUEUE_CHANGED
         - INTERNAL_ERROR
 
     ApiError:
@@ -4396,6 +4873,33 @@ components:
 
           description: |
             For `load`: start playing once loaded.
+
+    PlaybackRemoteEventData:
+      type: object
+      additionalProperties: false
+
+      description: |
+        A command from a window that follows this one, sent only on the event
+        stream with this window's client id (8.7.0). The window answers with
+        a report carrying the `requestId` within 5 seconds.
+
+      required:
+        - requestId
+        - command
+
+      properties:
+
+        requestId:
+          type: string
+
+        from:
+          type: string
+
+          description: |
+            The `X-Client-Name` of the call; left out when it had none.
+
+        command:
+          $ref: "#/components/schemas/PlaybackRemoteCommand"
 
     PlaybackErrorEventData:
       type: object

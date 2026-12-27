@@ -18,6 +18,7 @@ openapi.yaml:
     - '#/components/schemas/PlaybackTargetRemovedEventData'
     - '#/components/schemas/PlaybackErrorEventData'
     - '#/components/schemas/PlaybackCommandEventData'
+    - '#/components/schemas/PlaybackRemoteEventData'
     - '#/components/schemas/LibraryScanEventData'
     - '#/components/schemas/PluginsChangedEventData'
     - '#/components/schemas/UploadProgressEventData'
