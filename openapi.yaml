@@ -154,6 +154,10 @@ info:
     `capabilities.sound`. The server keeps the last one, and sends it with
     every track it loads there itself.
 
+    A target that has its audio device to itself, or shares it with other
+    programs, says which in `output` (8.10.0). With `output.canSwitch`,
+    `PUT /api/playback/targets/{targetId}/output` changes it.
+
     Plugins
     =======
 
@@ -1426,9 +1430,9 @@ paths:
         from (a registration or a report) in 90 seconds, also one whose
         stream looks open but went away without closing.
 
-        `append` is new in 8.8.0, and `sound` in 8.9.0: an older server
-        answers `400` to a registration that has one it doesn't know, and
-        the window registers without it.
+        `append` is new in 8.8.0, `sound` in 8.9.0 and `output` in 8.10.0:
+        an older server answers `400` to a registration that has one it
+        doesn't know, and the window registers without it.
 
       security:
         - BearerJwt: []
@@ -2107,6 +2111,80 @@ paths:
 
         "204":
           description: Sound changed.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "409":
+          $ref: "#/components/responses/PlaybackConflict"
+
+        "422":
+          $ref: "#/components/responses/PlaybackUnsupportedOperation"
+
+        "504":
+          $ref: "#/components/responses/PlaybackTimeout"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/output:
+    put:
+      tags:
+        - Playback
+
+      operationId: setPlaybackTargetOutput
+
+      summary: Share the audio device of a target, or not
+
+      description: |
+        Whether the target has its audio device to itself, or shares it with
+        other programs (8.10.0). The target remembers it, also when nothing
+        plays. Music that plays goes on after a short silence.
+
+        The answer comes once the target took it on, which can be before
+        the device is open. The new mode comes with
+        `playback.target-updated`. When the device can't be opened that way,
+        the target goes back to how it was, and says why in
+        `output.problem`.
+
+        `422` for a target without `output.canSwitch`. `504` when it didn't
+        answer within 5 seconds.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+
+              required:
+                - mode
+
+              properties:
+
+                mode:
+                  $ref: "#/components/schemas/PlaybackOutputMode"
+
+      responses:
+
+        "204":
+          description: Taken on by the target.
 
         "400":
           $ref: "#/components/responses/ApiBadRequest"
@@ -3849,6 +3927,9 @@ components:
             `load` and as a command of its own (8.9.0). False when it is
             left out.
 
+        output:
+          $ref: "#/components/schemas/PlaybackOutput"
+
     PlaybackClientReport:
       type: object
       additionalProperties: false
@@ -4002,6 +4083,9 @@ components:
 
         kind:
           $ref: "#/components/schemas/ClientKind"
+
+        output:
+          $ref: "#/components/schemas/PlaybackOutput"
 
         formats:
           type: array
@@ -4180,6 +4264,52 @@ components:
 
         playlist:
           $ref: "#/components/schemas/PlaybackHandoverPlaylist"
+
+    PlaybackOutputMode:
+      type: string
+
+      description: |
+        `exclusive`: the target has the audio device to itself, and other
+        programs can't use it while it plays. `shared`: the sound goes
+        through the mixer of the system.
+
+      enum:
+        - exclusive
+        - shared
+
+    PlaybackOutput:
+      type: object
+      additionalProperties: false
+
+      description: |
+        How a target uses its audio device (8.10.0). Only for one that said
+        so when it registered, such as the DAC player.
+
+      required:
+        - mode
+
+      properties:
+
+        mode:
+          $ref: "#/components/schemas/PlaybackOutputMode"
+
+        canSwitch:
+          type: boolean
+
+          description: |
+            The target takes the other mode too, with
+            `PUT /api/playback/targets/{targetId}/output`. False when it is
+            left out.
+
+        problem:
+          type: string
+          maxLength: 200
+
+          description: |
+            Why the target is not in the mode that was asked for last; left
+            out when it is.
+
+          example: The audio device is in use by another program.
 
     PlaybackSound:
       type: object
@@ -5090,6 +5220,10 @@ components:
             `sound` (8.9.0): how the music sounds changed, with the whole
             new `sound`. Only for a window that registered with `sound`.
 
+            `output` (8.10.0): use the audio device in this `mode`, also
+            when nothing plays. Only for a window that registered with
+            `output.canSwitch`.
+
           enum:
             - load
             - play
@@ -5098,6 +5232,7 @@ components:
             - seek
             - next
             - sound
+            - output
 
         from:
           type: string
@@ -5168,6 +5303,9 @@ components:
             For `load` and `sound` (8.9.0): it holds until the next one. A
             `load` without it, from a client that sends none, leaves the
             sound to the window.
+
+        mode:
+          $ref: "#/components/schemas/PlaybackOutputMode"
 
     PlaybackRemoteEventData:
       type: object
