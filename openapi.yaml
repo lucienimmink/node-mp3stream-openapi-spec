@@ -145,6 +145,15 @@ info:
     with `append` in its registration takes it: its target has
     `capabilities.append`.
 
+    A client that plays on a target can say how it should sound, with
+    `sound` (8.9.0): ReplayGain, the balance and the equalizer. It goes
+    with `PUT /api/playback/targets/{targetId}/media`, and changes with
+    `PUT /api/playback/targets/{targetId}/sound` while the music plays.
+    Only a client that said so with `sound` in its registration takes it,
+    such as the DAC player on a shared device: its target has
+    `capabilities.sound`. The server keeps the last one, and sends it with
+    every track it loads there itself.
+
     Plugins
     =======
 
@@ -1417,8 +1426,9 @@ paths:
         from (a registration or a report) in 90 seconds, also one whose
         stream looks open but went away without closing.
 
-        `append` is new in 8.8.0: an older server answers `400` to a
-        registration that has it, and the window registers without it.
+        `append` is new in 8.8.0, and `sound` in 8.9.0: an older server
+        answers `400` to a registration that has one it doesn't know, and
+        the window registers without it.
 
       security:
         - BearerJwt: []
@@ -1657,6 +1667,11 @@ paths:
         ends, node-mp3stream sends `playback.ended` for it, loads the next
         one itself and sends `playback.state` with that one's `trackId`.
         `PUT /api/playback/targets/{targetId}/next` replaces them.
+
+        `sound` (8.9.0) says how the music sounds there. A target without
+        `capabilities.sound` plays without it; it is no error. An older
+        server answers `400` to it, so send it only to a target that has
+        the capability.
 
         A track in a format the target does not play (its `formats`) is
         refused with `415 UNSUPPORTED_MEDIA` before it is sent.
@@ -2046,6 +2061,70 @@ paths:
 
         "415":
           $ref: "#/components/responses/PlaybackUnsupportedMedia"
+
+        "500":
+          $ref: "#/components/responses/ApiInternalError"
+
+  /api/playback/targets/{targetId}/sound:
+    put:
+      tags:
+        - Playback
+
+      operationId: setPlaybackTargetSound
+
+      summary: Change how a target sounds
+
+      description: |
+        Replaces the whole `sound` that
+        `PUT /api/playback/targets/{targetId}/media` set, while the music
+        plays on (8.9.0). The server sends it to the target at once, and
+        with every track it loads there after this. The next load by a
+        client brings its own.
+
+        When nothing is loaded on the target, nothing changes and nothing
+        is kept.
+
+        `422` for a target without `capabilities.sound`. `504` when it
+        didn't answer within 5 seconds.
+
+      security:
+        - BearerJwt: []
+
+      parameters:
+        - $ref: "#/components/parameters/TargetId"
+        - $ref: "#/components/parameters/ClientName"
+        - $ref: "#/components/parameters/ClientIdHeader"
+
+      requestBody:
+        required: true
+
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaybackSound"
+
+      responses:
+
+        "204":
+          description: Sound changed.
+
+        "400":
+          $ref: "#/components/responses/ApiBadRequest"
+
+        "401":
+          $ref: "#/components/responses/ApiUnauthorized"
+
+        "404":
+          $ref: "#/components/responses/PlaybackTargetNotFound"
+
+        "409":
+          $ref: "#/components/responses/PlaybackConflict"
+
+        "422":
+          $ref: "#/components/responses/PlaybackUnsupportedOperation"
+
+        "504":
+          $ref: "#/components/responses/PlaybackTimeout"
 
         "500":
           $ref: "#/components/responses/ApiInternalError"
@@ -3762,6 +3841,14 @@ components:
             The window takes `append` of `PlaybackRemoteCommand` (8.8.0).
             False when it is left out.
 
+        sound:
+          type: boolean
+
+          description: |
+            The window takes `sound` of `PlaybackCommandEventData`, with a
+            `load` and as a command of its own (8.9.0). False when it is
+            left out.
+
     PlaybackClientReport:
       type: object
       additionalProperties: false
@@ -3865,6 +3952,14 @@ components:
             A window that follows this one can add tracks to what it plays,
             with `append` of `PlaybackRemoteCommand` (8.8.0). Only for a
             JSMusicDB window that said so when it registered; left out for
+            every other target.
+
+        sound:
+          type: boolean
+
+          description: |
+            The target plays with the `sound` that a client sends (8.9.0).
+            Only for one that said so when it registered; left out for
             every other target.
 
     PlaybackTarget:
@@ -4085,6 +4180,125 @@ components:
 
         playlist:
           $ref: "#/components/schemas/PlaybackHandoverPlaylist"
+
+    PlaybackSound:
+      type: object
+      additionalProperties: false
+
+      description: |
+        How the music sounds on a target with `capabilities.sound` (8.9.0):
+        the settings of the app that controls it.
+
+      required:
+        - replayGain
+
+      properties:
+
+        replayGain:
+          type: boolean
+
+          description: |
+            Play at about the same loudness, with the ReplayGain of the
+            collection. The target chooses between album and track gain.
+
+        balance:
+          type: number
+          minimum: -1
+          maximum: 1
+
+          description: |
+            From -1, only left, to 1, only right. In the centre when it is
+            left out.
+
+          example: -0.25
+
+        equalizer:
+          $ref: "#/components/schemas/PlaybackEqualizer"
+
+    PlaybackEqualizer:
+      type: object
+      additionalProperties: false
+
+      description: |
+        A parametric equalizer. Left out when it is off.
+
+      required:
+        - preamp
+        - bands
+
+      properties:
+
+        preamp:
+          type: number
+          minimum: -30
+          maximum: 0
+
+          description: |
+            In dB, before the bands. An automatic preamp goes as the number
+            it comes to.
+
+          example: -6.4
+
+        bands:
+          type: array
+          maxItems: 31
+
+          description: |
+            The bands that are on.
+
+          items:
+            $ref: "#/components/schemas/PlaybackEqualizerBand"
+
+    PlaybackEqualizerBand:
+      type: object
+      additionalProperties: false
+
+      required:
+        - type
+        - frequency
+        - q
+
+      properties:
+
+        type:
+          type: string
+
+          enum:
+            - peak
+            - low-shelf
+            - high-shelf
+            - low-pass
+            - high-pass
+            - band-pass
+            - notch
+            - all-pass
+
+        frequency:
+          type: number
+          minimum: 10
+          maximum: 24000
+
+          description: |
+            In Hz.
+
+          example: 105
+
+        q:
+          type: number
+          minimum: 0.1
+          maximum: 30
+          example: 0.7
+
+        gain:
+          type: number
+          minimum: -30
+          maximum: 30
+
+          description: |
+            In dB; 0 when it is left out. Only a `peak`, a `low-shelf` and a
+            `high-shelf` use it.
+
+          example: 5.5
 
     PlaybackHandoverPlaylist:
       type: object
@@ -4561,6 +4775,9 @@ components:
         playlist:
           $ref: "#/components/schemas/PlaybackHandoverPlaylist"
 
+        sound:
+          $ref: "#/components/schemas/PlaybackSound"
+
       examples:
         - source:
             type: library
@@ -4870,6 +5087,9 @@ components:
             `next` (8.3.0): the tracks after the current one changed, with
             `next` and, when the controller sent it, `playlist`.
 
+            `sound` (8.9.0): how the music sounds changed, with the whole
+            new `sound`. Only for a window that registered with `sound`.
+
           enum:
             - load
             - play
@@ -4877,6 +5097,7 @@ components:
             - stop
             - seek
             - next
+            - sound
 
         from:
           type: string
@@ -4940,6 +5161,13 @@ components:
 
           description: |
             For `load`: start playing once loaded.
+
+        sound:
+          $ref: "#/components/schemas/PlaybackSound"
+          description: |
+            For `load` and `sound` (8.9.0): it holds until the next one. A
+            `load` without it, from a client that sends none, leaves the
+            sound to the window.
 
     PlaybackRemoteEventData:
       type: object
