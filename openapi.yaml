@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: node-mp3stream API
-  version: 9.0.0
+  version: 9.1.0
   license:
     name: MIT
     identifier: MIT
@@ -4025,6 +4025,14 @@ components:
               type: integer
               minimum: 0
 
+            bufferedMs:
+              type: integer
+              minimum: 0
+
+              description: |
+                How far the player has loaded the track, from its start (9.1.0).
+                Left out when it does not say.
+
     PlaybackCapabilities:
       type: object
       additionalProperties: false
@@ -4201,6 +4209,15 @@ components:
           type: integer
           minimum: 0
           example: 256000
+
+        bufferedMs:
+          type: integer
+          minimum: 0
+          example: 256000
+
+          description: |
+            How far the player has loaded the track, from its start (9.1.0).
+            Left out when it does not say.
 
         volume:
           type: number
@@ -5135,6 +5152,14 @@ components:
           type: integer
           minimum: 0
 
+        bufferedMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            How far the player has loaded the track, from its start (9.1.0).
+            Left out when it does not say.
+
         reason:
           type: string
 
@@ -5164,6 +5189,14 @@ components:
         durationMs:
           type: integer
           minimum: 0
+
+        bufferedMs:
+          type: integer
+          minimum: 0
+
+          description: |
+            How far the player has loaded the track, from its start (9.1.0).
+            Left out when it does not say.
 
     PlaybackVolumeEventData:
       type: object
