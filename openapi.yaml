@@ -223,8 +223,12 @@ info:
     its `file` with other tracks. `/data/node-music.json` (format 1) is no
     longer served.
 
-    `/data/node-music.v2.json` and `/data/progress.txt` are sent with
-    `Cache-Control: public, max-age=0`, so clients see a new scan at once.
+    It needs a bearer token, as the operations below do: without a valid one
+    the answer is `401` with the `UNAUTHORIZED` error.
+
+    `/data/node-music.v2.json` is sent with `Cache-Control: private,
+    max-age=0` and `/data/progress.txt` with `public, max-age=0`, so clients
+    see a new scan at once.
 
     A scan ends with a lookup of missing MusicBrainz IDs, which rewrites the
     collection. `POST /lookup` starts a lookup on its own.
