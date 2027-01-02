@@ -4,7 +4,7 @@ The OpenAPI 3.1 specification of the node-mp3stream API: the contract
 between node-mp3stream (the server) and JSMusicDB (the client).
 
 The whole specification is in [openapi.yaml](openapi.yaml). It is at
-version **9.1.0**.
+version **9.2.0**.
 
 ## What it covers
 
